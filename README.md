@@ -512,11 +512,11 @@ yerd-services/
 |------------------|-------------------|
 | `linux-x86_64`   | `ubuntu-latest`   |
 | `linux-aarch64`  | `ubuntu-24.04-arm`|
-| `macos-aarch64`  | `macos-14`        |
+| `macos-aarch64`  | `macos-15`        |
 | `windows-x86_64` | `windows-latest`  |
 
 **macOS is arm64 (Apple Silicon) only.** GitHub retired the last Intel macOS image
-(`macos-13`) in December 2025, and `macos-14`/`macos-15` are arm64-only, so we do not ship a
+(`macos-13`) in December 2025, and `macos-15`+ is arm64-only (`macos-14` is no longer supported), so we do not ship a
 `macos-x86_64` artifact.
 
 **Windows is x86_64 only.** No service has a native Windows ARM64 upstream binary (Oracle,

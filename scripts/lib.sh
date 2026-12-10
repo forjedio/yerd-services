@@ -551,7 +551,7 @@ postgis_win_url() {
   fi
   # Auto-discover: OSGeo keeps only the latest bundle per pg major, so scrape the listing and
   # pick the highest version present (sort -V). Pin POSTGIS_WIN_UPSTREAM to override.
-  pv="$(curl -fsSL "$dir" 2>/dev/null \
+  pv="$(curl -fsSL --retry 3 --retry-delay 2 --retry-all-errors "$dir" 2>/dev/null \
         | grep -oE "postgis-bundle-pg${pgmaj}-[0-9.]+x64\.zip" \
         | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' \
         | sort -V | tail -1)"
@@ -806,7 +806,7 @@ fetch_to() {
 
 # _url_ok <url>: true if the URL resolves to a 2xx (follows redirects, HEAD only).
 _url_ok() {
-  curl -fsIL -o /dev/null "$1"
+  curl -fsIL --retry 3 --retry-delay 2 --retry-all-errors -o /dev/null "$1"
 }
 
 # mysql_generic_url <upstream> <os> <arch>: echo the resolved download URL for the
