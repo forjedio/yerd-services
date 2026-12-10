@@ -295,7 +295,7 @@ covered by the folder-level grant for `VC\Redist` (https://aka.ms/vs/17/redist.t
 per-file enumeration.
 
 The **postgres `full`** variant (see [Variants](#variants)) additionally builds from:
-[PostGIS](https://postgis.net/) `POSTGIS_UPSTREAM` (default 3.6.0, GPLv2, with raster),
+[PostGIS](https://postgis.net/) `POSTGIS_UPSTREAM` (default 3.7.0 — supports PG 14–19, GPLv2, with raster),
 [GEOS](https://libgeos.org/) (LGPL-2.1), [PROJ](https://proj.org/) (X/MIT),
 [GDAL](https://gdal.org/) (MIT) + json-c/protobuf-c — GEOS/PROJ/GDAL provisioned from the
 platform package manager (apt/brew) and bundled+relocated into the artifact; Windows overlays the
@@ -462,7 +462,7 @@ One `service=postgres` dispatch builds **both** `postgres-<ver>` and `postgres-<
 - **Windows `full`** overlays the prebuilt OSGeo PostGIS bundle onto the EDB tree (pin
   `POSTGIS_WIN_UPSTREAM`); it has no pgvector and no TimescaleDB (both absent from the file-drop
   path — TimescaleDB ships a `setup.exe` wizard upstream). Unix `full` is source-built
-  (`POSTGIS_UPSTREAM` default `3.6.0`, GEOS/PROJ/GDAL from the platform package manager, the whole
+  (`POSTGIS_UPSTREAM` default `3.7.0`, GEOS/PROJ/GDAL from the platform package manager, the whole
   geo chain bundled + relocated + gated; TimescaleDB `TIMESCALEDB_UPSTREAM` default `2.28.3`).
 
 ## Repo layout

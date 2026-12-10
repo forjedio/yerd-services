@@ -200,7 +200,7 @@ build_postgres_full() {
       echo ">> postgres(full): timescaledb skipped (pg major '${ts_pgmaj}' outside supported 15-18)" >&2
     fi
     # PostGIS (with raster, on by default in 3.x) against the pg we just built.
-    local postgis_ver="${POSTGIS_UPSTREAM:-3.6.0}"
+    local postgis_ver="${POSTGIS_UPSTREAM:-3.7.0}"
     fetch_to "https://download.osgeo.org/postgis/source/postgis-${postgis_ver}.tar.gz" \
       "$work/postgis.tar.gz"
     rm -rf "$work/postgis"; mkdir -p "$work/postgis"
