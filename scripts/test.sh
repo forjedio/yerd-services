@@ -385,6 +385,66 @@ fin_mf="$(mk_names_finalize "$cdn/assets.json" | "$gen")"
 absent "sync omits a state:open asset"   "$sync_mf" "mysql"
 contains "finalize includes it (intended divergence)" "$fin_mf" "mysql"
 
+echo "== 11. latest-upstream.sh patch selection (pick_latest) =="
+# Sourcing defines pick_latest without running the network discovery.
+# shellcheck source=latest-upstream.sh
+source "$here/latest-upstream.sh"
+mysql_tags=$'mysql-9.7.1\nmysql-cluster-9.7.4.1\nmysql-9.7.4.1\nmysql-cluster-9.7.9\nmysql-8.4.9\nmysql-8.4.13.1\nmysql-8.4.13'
+eq "mysql 9.7 ignores mysql-cluster-*" "9.7.4.1"  "$(pick_latest 9.7 mysql- <<<"$mysql_tags")"
+eq "mysql 8.4.9 sorts below 8.4.13.1"  "8.4.13.1" "$(pick_latest 8.4 mysql- <<<"$mysql_tags")"
+pg_dirs=$'v17.9/\nv17.12/\nv18.7/\nv19beta1/\nv19.0/\nv19rc1/'
+eq "postgres 17 picks 17.12 over 17.9" "17.12" "$(pick_latest 17 v <<<"$pg_dirs")"
+eq "postgres 19 ignores v19beta1/"     "19.0"  "$(pick_latest 19 v <<<"$pg_dirs")"
+if pick_latest 19 v <<<$'v19beta1/\nv19rc1/' >/dev/null 2>&1; then
+  bad "betas alone are no match" "exited 0"
+else ok "betas alone are no match"; fi
+eq "valkey 9.1 skips rc tags"         "9.1.5"  "$(pick_latest 9.1 "" <<<$'9.1.0\n9.1.5\n9.1.6-rc1\n9.2.2\n9.10.1')"
+eq "dot is literal: 1.1 never takes 1.12" "1.1.4" "$(pick_latest 1.1 v <<<$'v1.12.0\nv1.1.4\nv1x1.9')"
+eq "mariadb 11.8"                     "11.8.10" "$(pick_latest 11.8 mariadb- <<<$'mariadb-11.8.8/\nmariadb-11.8.10/\nmariadb-12.3.4/')"
+if pick_latest 9.7 mysql- <<<$'mysql-8.4.9\nmysql-cluster-9.7.4.1' >/dev/null 2>&1; then
+  bad "an empty match fails" "exited 0"
+else ok "an empty match fails"; fi
+if pick_latest 9.7 mysql- </dev/null >/dev/null 2>&1; then
+  bad "empty input fails" "exited 0"
+else ok "empty input fails"; fi
+
+echo "== 12. nightly-plan.sh build decisions =="
+nplan="$here/nightly-plan.sh"
+np="$work/nightly"; mkdir -p "$np"
+cat > "$np/listing.json" <<'EOF'
+{"schema":1,"services":{
+ "redis":{"versions":[{"version":"9.1.0","platforms":["linux-x86_64"]},{"version":"9.2.2","platforms":["linux-x86_64"]}]},
+ "postgres":{"versions":[{"version":"17.12","platforms":["linux-x86_64"]},{"version":"17.12-full","platforms":["linux-x86_64"]}]},
+ "mysql":{"versions":[{"version":"8.4.13.1","platforms":["linux-x86_64"]}]}
+}}
+EOF
+printf 'redis 9.1 9.1.5\nredis 9.2 9.2.2\n# comment\n\npostgres 17 17.12\nmariadb 11.8 11.8.10\n' > "$np/latest.tsv"
+eq "new patches emitted, published labels skipped (sorted)" \
+  $'-f action=build -f service=mariadb -f version=11.8.10 -f upstream=11.8.10 -f targets=all\n-f action=build -f service=redis -f version=9.1.5 -f upstream=9.1.5 -f targets=all' \
+  "$("$nplan" --latest "$np/latest.tsv" --listing "$np/listing.json")"
+eq "--force emits published labels too" "4" \
+  "$("$nplan" --latest "$np/latest.tsv" --listing "$np/listing.json" --force | wc -l | tr -d ' ')"
+contains "--force rebuilds postgres 17.12" \
+  "$("$nplan" --latest "$np/latest.tsv" --listing "$np/listing.json" --force)" \
+  "-f service=postgres -f version=17.12 -f upstream=17.12"
+printf 'valkey 9.2 9.2.2\n' > "$np/valkey.tsv"
+eq "valkey canonicalises to the published redis label" "" \
+  "$("$nplan" --latest "$np/valkey.tsv" --listing "$np/listing.json")"
+printf 'valkey 9.1 9.1.5\nredis 9.1 9.1.5\n' > "$np/both.tsv"
+eq "valkey and redis rows collapse to one redis dispatch" \
+  "-f action=build -f service=redis -f version=9.1.5 -f upstream=9.1.5 -f targets=all" \
+  "$("$nplan" --latest "$np/both.tsv" --listing "$np/listing.json")"
+: > "$np/empty.tsv"
+eq "empty input gives empty output" "" "$("$nplan" --latest "$np/empty.tsv" --listing "$np/listing.json")"
+printf 'mysql 9.7 9.7.4.1\n' > "$np/newsvc.tsv"
+eq "a line absent from the listing is built" \
+  "-f action=build -f service=mysql -f version=9.7.4.1 -f upstream=9.7.4.1 -f targets=all" \
+  "$("$nplan" --latest "$np/newsvc.tsv" --listing "$np/listing.json")"
+printf 'not json\n' > "$np/bad.json"
+if "$nplan" --latest "$np/latest.tsv" --listing "$np/bad.json" >/dev/null 2>&1; then
+  bad "an unreadable listing fails" "exited 0"
+else ok "an unreadable listing fails"; fi
+
 echo
 echo "==== $pass passed, $fail failed ===="
 [[ "$fail" -eq 0 ]]

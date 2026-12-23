@@ -1,0 +1,34 @@
+# supported-lines.txt: the release lines the nightly keeps patched.
+#
+# Format: one `<service> <line>` per row. Blank lines and `#` comments are ignored.
+#
+# A row means "build every new upstream patch of this line nightly, published as its own
+# exact label" (e.g. `postgres 17` publishes `17.13` beside `17.12`, never over it).
+# How the newest patch of a line is discovered is per service, in scripts/latest-upstream.sh.
+# Adding or dropping a row is a reviewed commit: it changes what the nightly builds and
+# publishes unattended.
+#
+# Deliberately absent:
+#   meilisearch  its datadir is per exact version (Yerd's DatadirScope::Version), so Yerd
+#                never offers a newer patch as an update; build new versions by hand.
+#   rustfs       not a Yerd service type (absent from Yerd's ServiceRegistry), so nothing
+#                installs it and it has no update path.
+#   redis 7.2    the Windows-only redis slot is pinned (version + sha256) in scripts/lib.sh
+#                and bumped by a reviewed commit, not by the nightly.
+
+redis 9.1
+redis 9.2
+
+mysql 8.4
+mysql 9.7
+
+mariadb 11.8
+mariadb 12.3
+
+# Each postgres build also produces its `-full` variant.
+postgres 17
+postgres 18
+postgres 19
+
+versitygw 1.7
+versitygw 1.12

@@ -1,0 +1,152 @@
+name: nightly
+
+# Build every new upstream patch of the release lines in supported-lines.txt, each published
+# as its own exact label (e.g. redis 9.1.5 beside 9.1.0). See README's "Nightly patch
+# releases".
+#
+# This workflow builds nothing itself. It resolves which lines lack a label for their newest
+# upstream patch and feeds them to scripts/dispatch-queue.sh, which waits for the
+# `services-release` group to be idle, dispatches release.yml, and watches each run before
+# starting the next. So every patch goes through the same atomic build -> finalize ->
+# cdn-mirror pipeline as a manual release.
+on:
+  schedule:
+    - cron: "41 3 * * *"          # daily; offset from the top of the hour
+  workflow_dispatch:
+    inputs:
+      force:
+        description: "Rebuild every line's newest patch even when its label is already published (replaces the assets via --clobber)."
+        required: false
+        type: boolean
+        default: false
+
+# Read the release and the repo; `actions: write` lets GITHUB_TOKEN dispatch release.yml, and
+# `checks: read` lets `gh run watch` (in dispatch-queue.sh) read each run's check annotations.
+permissions:
+  contents: read
+  actions: write
+  checks: read
+
+# Its own group, so a scheduled and a manual nightly can't dispatch the same builds twice.
+# Deliberately NOT `services-release`: this run only dispatches, and dispatch-queue.sh's
+# wait_idle would otherwise wait on this very run forever.
+concurrency:
+  group: services-nightly
+  cancel-in-progress: false
+
+# bash runs every step with -eo pipefail, so a failing dispatch-queue.sh fails its step
+# even through `| tee`.
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  nightly:
+    runs-on: ubuntu-latest
+    # Lines not reached before the cap are re-resolved and dispatched the next night.
+    timeout-minutes: 350
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      GH_REPO: ${{ github.repository }}
+      RELEASE_TAG: services
+      FORCE: ${{ inputs.force || false }}
+    steps:
+      - uses: actions/checkout@v4
+
+      # Plan against a settled listing: an in-flight release.yml or cdn-sync.yml run could
+      # still change services.json. Same check as dispatch-queue.sh's wait_idle.
+      - name: Wait for the services-release group to be idle
+        run: |
+          poll="${POLL_SECONDS:-60}"
+          active_runs() {
+            for wf in release.yml cdn-sync.yml; do
+              gh run list -w "$wf" -L 20 --json databaseId,status \
+                -q '.[] | select(.status != "completed") | .databaseId' || return 1
+            done
+          }
+          errors=0
+          while true; do
+            if runs="$(active_runs)"; then
+              errors=0
+              [[ -z "$runs" ]] && break
+              echo "   … group busy ($(tr '\n' ' ' <<<"$runs")), waiting ${poll}s"
+            else
+              errors=$((errors + 1))
+              if [[ "$errors" -ge 10 ]]; then
+                echo "::error::could not list release.yml/cdn-sync.yml runs ($errors attempts in a row)"
+                exit 1
+              fi
+              echo "::warning::could not list release.yml/cdn-sync.yml runs (attempt $errors/10), retrying in ${poll}s"
+            fi
+            sleep "$poll"
+          done
+
+      - name: Download the live services.json
+        run: gh release download "$RELEASE_TAG" -p services.json -O services.json
+
+      # A row that fails or stalls (timeout 300) is skipped here so the others still build;
+      # the last step then fails the job naming it.
+      - name: Resolve the newest upstream patch of each supported line
+        id: resolve
+        run: |
+          : > latest.tsv
+          : > unresolved.txt
+          while read -r svc line _rest || [[ -n "${svc:-}" ]]; do
+            [[ -z "${svc:-}" || "$svc" == \#* ]] && continue
+            if patch="$(timeout 300 scripts/latest-upstream.sh "$svc" "$line")"; then
+              echo "$svc $line -> $patch"
+              printf '%s %s %s\n' "$svc" "$line" "$patch" >> latest.tsv
+            else
+              echo "::warning::could not resolve the newest upstream patch of $svc $line; skipped this run"
+              printf '%s %s\n' "$svc" "$line" >> unresolved.txt
+            fi
+          done < supported-lines.txt
+          echo "unresolved=$(grep -c . unresolved.txt || true)" >> "$GITHUB_OUTPUT"
+
+      - name: Plan the builds
+        id: plan
+        run: |
+          args=(--latest latest.tsv --listing services.json)
+          [[ "$FORCE" == true ]] && args+=(--force)
+          scripts/nightly-plan.sh "${args[@]}" > queue.txt
+          builds="$(grep -cvE '^[[:space:]]*(#|$)' queue.txt || true)"
+          echo "builds=$builds" >> "$GITHUB_OUTPUT"
+          if [[ "$builds" -eq 0 && -s unresolved.txt ]]; then
+            echo "Every resolved line is up to date; nothing to dispatch. $(grep -c . unresolved.txt) line(s) were skipped because they did not resolve."
+          elif [[ "$builds" -eq 0 ]]; then
+            echo "Every supported line is up to date; nothing to dispatch."
+          else
+            echo "Queued $builds build(s):"
+            cat queue.txt
+          fi
+
+      - name: Dispatch the builds one at a time
+        if: ${{ steps.plan.outputs.builds != '0' }}
+        run: scripts/dispatch-queue.sh queue.txt | tee out.txt
+
+      - name: Check every dispatched build succeeded
+        if: ${{ steps.plan.outputs.builds != '0' }}
+        run: |
+          expected="$(grep -cvE '^[[:space:]]*(#|$)' queue.txt || true)"
+          if ! grep -qx '== summary' out.txt; then
+            echo "::error::dispatch-queue.sh printed no summary"; exit 1
+          fi
+          rows="$(sed -n '/^== summary$/,$p' out.txt | tail -n +2 | grep -vE '^[[:space:]]*$' || true)"
+          got="$(printf '%s' "$rows" | grep -c . || true)"
+          if [[ "$got" -ne "$expected" ]]; then
+            echo "::error::$got summary row(s) for $expected queued build(s)"; exit 1
+          fi
+          failed="$(printf '%s\n' "$rows" | grep -vE '^success[[:space:]]' || true)"
+          if [[ -n "$failed" ]]; then
+            echo "::error::not every dispatched build succeeded:"
+            printf '%s\n' "$failed"
+            exit 1
+          fi
+          echo "All $expected build(s) succeeded."
+
+      - name: Fail when a supported line did not resolve
+        if: ${{ always() && steps.resolve.outputs.unresolved != '' && steps.resolve.outputs.unresolved != '0' }}
+        run: |
+          echo "::error::$(grep -c . unresolved.txt) supported line(s) did not resolve their newest upstream patch:"
+          cat unresolved.txt
+          exit 1

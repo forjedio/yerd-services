@@ -69,6 +69,54 @@ gh workflow run release.yml \
 - Removal deletes a version's assets and refreshes the listing; it does not reach back to
   already-installed copies.
 
+## Nightly patch releases
+
+[`nightly.yml`](.github/workflows/nightly.yml) runs daily (03:41 UTC) and on demand. It keeps
+every release line in [`supported-lines.txt`](supported-lines.txt) on its newest upstream
+patch:
+
+1. Wait until no `release.yml` or `cdn-sync.yml` run is in flight, then download the live
+   `services.json`.
+2. For each `<service> <line>` row, ask `scripts/latest-upstream.sh` for the newest upstream
+   patch (each lookup capped at 5 minutes). A line that fails or stalls logs a `::warning::` and
+   is skipped, so one flaky upstream doesn't block the others; the job still fails at the end,
+   naming every line that did not resolve.
+3. `scripts/nightly-plan.sh` keeps the patches whose label is not yet published (all of them
+   with the dispatch input `force`) and writes them as a `dispatch-queue.sh` queue.
+4. `scripts/dispatch-queue.sh` runs the queue: before each build it waits until the
+   `services-release` group is idle, then dispatches
+   `release.yml -f action=build -f service=<svc> -f version=<patch> -f upstream=<patch> -f targets=all`
+   and watches the run to completion. Every patch goes through the normal atomic
+   build → finalize → cdn-mirror pipeline.
+5. The job fails unless every dispatched run concluded `success`.
+
+| service | newest patch of `<line>` comes from |
+|---|---|
+| `redis` | Valkey GitHub releases (non-prerelease tags `<line>.<n>`) |
+| `mysql` | `mysql/mysql-server` tags `mysql-<line>.<n>[.<n>]` (`mysql-cluster-*` excluded) |
+| `postgres` | `https://ftp.postgresql.org/pub/source/` dirs `v<line>.<n>/` (betas excluded) |
+| `mariadb` | `https://archive.mariadb.org/` dirs `mariadb-<line>.<n>/` |
+| `versitygw` | `versity/versitygw` GitHub releases (non-prerelease tags `v<line>.<n>`) |
+
+- **Labels are exact patches.** The nightly publishes `redis 9.1.5` beside `9.1.0`; it never
+  repoints an existing label. Yerd offers the newer label on the same line as an update.
+- **The allowlist is reviewed.** Adding or dropping a row in `supported-lines.txt` is a commit;
+  the file's header lists the services left out on purpose and why.
+- **Superseded labels are not pruned.** Removing an old patch stays manual, with the
+  `action=remove` flow above.
+- **Job cap.** The job runs for at most 350 minutes. A run that hits it shows as `cancelled` in
+  the Actions tab; lines it did not reach are resolved again and dispatched the next night.
+- **Own concurrency group.** The nightly uses `services-nightly`, not `services-release`, so a
+  scheduled and a manual nightly can't double-dispatch, and `dispatch-queue.sh` never waits
+  on the nightly run that called it.
+- **Scheduled workflows get disabled.** GitHub disables scheduled workflows in a public repo
+  after 60 days without repository activity. You'll notice no recent `nightly` runs in the
+  Actions tab, or `gh workflow list --all` showing it as `disabled_inactivity`. Re-enable it
+  with `gh workflow enable nightly.yml`. There is no keepalive.
+
+To rebuild every line's newest patch in place (e.g. after a dependency bump), run
+`gh workflow run nightly.yml -f force=true`.
+
 ## Artifact contract (the binding interface — do not drift)
 
 This is the entire coupling with `forjedio/yerd`. The consumer there
@@ -470,6 +518,7 @@ One `service=postgres` dispatch builds **both** `postgres-<ver>` and `postgres-<
 ```
 yerd-services/
 ├── README.md
+├── supported-lines.txt             # release lines the nightly keeps on their newest upstream patch
 ├── LICENSES/                       # upstream license texts (BSD/GPL/PostgreSQL)
 │   ├── valkey-BSD-3-Clause.txt
 │   ├── redis-BSD-3-Clause.txt       # Windows redis slot (Redis <= 7.2)
@@ -500,9 +549,13 @@ yerd-services/
 │   ├── bunny-delete.sh             # DELETE one object; refuses any path outside services/
 │   ├── bunny-purge.sh              # purge pull-zone URLs from the edge cache (rides 429 throttling)
 │   ├── cdn-reconcile-plan.sh       # two JSON snapshots → upload/update/delete plan (no network)
-│   └── test.sh                     # dependency-free unit tests (naming, archive layout, manifest merge, meilisearch smoke harness, CDN reconcile + delete guard)
+│   ├── dispatch-queue.sh           # run release.yml dispatches one at a time, waiting for an idle release group
+│   ├── latest-upstream.sh          # newest upstream patch of one release line (nightly discovery)
+│   ├── nightly-plan.sh             # resolved patches + live services.json → dispatch queue (no network)
+│   └── test.sh                     # dependency-free unit tests (naming, archive layout, manifest merge, meilisearch smoke harness, CDN reconcile + delete guard, nightly patch selection + plan)
 └── .github/workflows/
     ├── release.yml                 # workflow_dispatch: ensure-release → build (build+smoke) → finalize → cdn-mirror
+    ├── nightly.yml                 # daily + dispatch: queue release.yml builds for new upstream patches
     └── cdn-sync.yml                # workflow_dispatch: reconcile the CDN against the live release (dry run by default)
 ```
 
@@ -510,10 +563,15 @@ yerd-services/
 
 | target           | runner            |
 |------------------|-------------------|
-| `linux-x86_64`   | `ubuntu-latest`   |
+| `linux-x86_64`   | `ubuntu-24.04`    |
 | `linux-aarch64`  | `ubuntu-24.04-arm`|
 | `macos-aarch64`  | `macos-15`        |
 | `windows-x86_64` | `windows-latest`  |
+
+**The Linux and macOS runner images are pinned.** The nightly builds unattended, and a
+`*-latest` image moving to a newer Ubuntu would silently raise the artifacts' glibc floor (or
+a newer macOS image the deployment target). Bumping a runner in `set-matrix` is therefore a
+reviewed change: check the new floor against what the daemon supports before merging it.
 
 **macOS is arm64 (Apple Silicon) only.** GitHub retired the last Intel macOS image
 (`macos-13`) in December 2025, and `macos-15`+ is arm64-only (`macos-14` is no longer supported), so we do not ship a
